@@ -104,11 +104,18 @@ def load_existing_keys() -> set:
 
 def main() -> None:
     load_dotenv(BASE / ".env")
-    api_key = os.getenv("SERPER_API_KEY", "").strip()
-    if not api_key:
-        log("SERPER_API_KEY not set in .env; skipping discovery.")
+    raw_keys = os.getenv("SERPER_API_KEYS", "").strip()
+    if raw_keys:
+        api_keys = [k.strip() for k in raw_keys.split(",") if k.strip()]
+    else:
+        single = os.getenv("SERPER_API_KEY", "").strip()
+        api_keys = [single] if single else []
+
+    if not api_keys:
+        log("SERPER_API_KEYS / SERPER_API_KEY not set in .env; skipping discovery.")
         return
 
+    key_idx = 0
     max_queries = int(os.getenv("MAX_QUERIES_PER_RUN", "5"))
     conn = init_db()
     done = {r[0] for r in conn.execute("SELECT query FROM queries_done").fetchall()}
@@ -117,11 +124,12 @@ def main() -> None:
     today = datetime.now(timezone.utc).strftime("%Y-%m-%d")
     new_rows = []
     ran = 0
+    exhausted = False
 
     for city, state in CITIES:
         for term in TERMS:
             for page in (1, 2, 3):
-                if ran >= max_queries:
+                if ran >= max_queries or exhausted:
                     break
                 q = f"{term} {city}"
                 qkey = f"{q}|p{page}"
@@ -129,19 +137,33 @@ def main() -> None:
                     continue
 
                 ran += 1
-                try:
-                    resp = requests.post(
-                        "https://google.serper.dev/places",
-                        headers={"X-API-KEY": api_key, "Content-Type": "application/json"},
-                        json={"q": q, "gl": "in", "hl": "en", "page": page},
-                        timeout=20,
-                    )
-                    if resp.status_code != 200:
-                        log(f"API HTTP {resp.status_code} for '{qkey}': {resp.text[:120]}")
-                        continue
-                    places = resp.json().get("places", [])
-                except Exception as e:
-                    log(f"Error on '{qkey}': {e}")
+                places = None
+                while key_idx < len(api_keys):
+                    try:
+                        resp = requests.post(
+                            "https://google.serper.dev/places",
+                            headers={"X-API-KEY": api_keys[key_idx], "Content-Type": "application/json"},
+                            json={"q": q, "gl": "in", "hl": "en", "page": page},
+                            timeout=20,
+                        )
+                        if resp.status_code == 200:
+                            places = resp.json().get("places", [])
+                            break
+                        log(f"API key #{key_idx + 1} HTTP {resp.status_code} for '{qkey}': {resp.text[:120]}")
+                        if resp.status_code in (400, 401, 402, 403, 429):
+                            key_idx += 1
+                            if key_idx < len(api_keys):
+                                log(f"Switching to backup Serper API key #{key_idx + 1}")
+                                continue
+                            log("All Serper API keys exhausted.")
+                            exhausted = True
+                            break
+                        break
+                    except Exception as e:
+                        log(f"Error on '{qkey}': {e}")
+                        break
+
+                if places is None:
                     continue
 
                 added_here = 0
