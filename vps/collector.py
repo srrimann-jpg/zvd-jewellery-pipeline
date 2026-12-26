@@ -100,16 +100,58 @@ def format_in_number(digits10: str) -> str:
     return f"+91 {digits10[:5]} {digits10[5:]}"
 
 
+CERT_KEYWORDS = [
+    ("GIA", r"\bGIA\b"),
+    ("IGI", r"\bIGI\b"),
+    ("SGL", r"\bSGL\b"),
+    ("HRD", r"\bHRD\b"),
+    ("GSI", r"\bGSI\b"),
+    ("BIS Hallmark", r"\bBIS\b|\bHallmark(?:ed)?\b"),
+    ("HUID", r"\bHUID\b"),
+    ("De Beers Sightholder", r"\bSightholder\b|\bDe Beers\b"),
+    ("GJEPC", r"\bGJEPC\b"),
+    ("925 Silver", r"\b925\s*(?:sterling\s*)?silver\b"),
+    ("916 Gold", r"\b916\s*gold\b|\b22K(?:T)?\b"),
+]
+
+FOCUS_KEYWORDS = [
+    ("Lab-grown (CVD/HPHT)", r"\blab[\s\-]?grown\b|\bCVD\b|\bHPHT\b"),
+    ("Natural diamonds", r"\bnatural diamonds?\b"),
+    ("Solitaires", r"\bsolitaires?\b"),
+    ("Bridal jewellery", r"\bbridal\b|\bwedding jewellery\b"),
+    ("Polki / Jadau", r"\bpolki\b|\bjadau\b"),
+    ("Kundan / Meenakari", r"\bkundan\b|\bmeenakari\b"),
+    ("Loose diamonds", r"\bloose diamonds?\b|\bmelee\b"),
+    ("Wholesale / B2B", r"\bwholesale\b|\bb2b\b|\bbulk\b"),
+    ("Manufacturer / Exporter", r"\bmanufactur(?:er|ing)\b|\bexport(?:er|s)\b"),
+]
+
+
 def extract_contacts(html: str):
     wa_found = ""
     phone_found = ""
     email_found = ""
+    certs_found = []
+    focus_found = []
+    meta_desc = ""
 
     m_wa = WA_REGEX.search(html)
     if m_wa:
         wa_found = format_in_number(m_wa.group(2))
 
     soup = BeautifulSoup(html, "html.parser")
+    meta_tag = soup.find("meta", attrs={"name": re.compile(r"^description$", re.I)})
+    if meta_tag and meta_tag.get("content"):
+        meta_desc = " ".join(meta_tag["content"].split())[:160]
+
+    visible_text = soup.get_text(" ", strip=True)
+    for label, pat in CERT_KEYWORDS:
+        if re.search(pat, visible_text, re.IGNORECASE):
+            certs_found.append(label)
+    for label, pat in FOCUS_KEYWORDS:
+        if re.search(pat, visible_text, re.IGNORECASE):
+            focus_found.append(label)
+
     for a in soup.find_all("a", href=True):
         href = a["href"].strip()
         if not phone_found and href.startswith("tel:"):
@@ -141,15 +183,22 @@ def extract_contacts(html: str):
                 email_found = c
                 break
 
-    return wa_found, phone_found, email_found
+    return (
+        wa_found,
+        phone_found,
+        email_found,
+        " / ".join(certs_found[:4]),
+        ", ".join(focus_found[:4]),
+        meta_desc,
+    )
 
 
 def fetch_site_contacts(url: str):
     if not url or not url.startswith(("http://", "https://")):
-        return "", "", ""
+        return "", "", "", "", "", ""
     parsed = urlparse(url)
     if "wa.me" in parsed.netloc or "justdial.com" in parsed.netloc:
-        return "", "", ""
+        return "", "", "", "", "", ""
 
     candidates = [url]
     base = f"{parsed.scheme}://{parsed.netloc}"
@@ -158,24 +207,30 @@ def fetch_site_contacts(url: str):
         if u not in candidates:
             candidates.append(u)
 
-    best_wa, best_ph, best_em = "", "", ""
+    best_wa = best_ph = best_em = best_certs = best_focus = best_desc = ""
     for target in candidates:
         try:
             resp = requests.get(target, headers=HEADERS, timeout=12, allow_redirects=True)
             if resp.status_code == 200 and resp.text:
-                wa, ph, em = extract_contacts(resp.text)
+                wa, ph, em, certs, focus, desc = extract_contacts(resp.text)
                 if wa and not best_wa:
                     best_wa = wa
                 if ph and not best_ph:
                     best_ph = ph
                 if em and not best_em:
                     best_em = em
-                if best_wa and best_em:
+                if certs and not best_certs:
+                    best_certs = certs
+                if focus and not best_focus:
+                    best_focus = focus
+                if desc and not best_desc:
+                    best_desc = desc
+                if best_wa and best_em and best_certs:
                     break
         except Exception:
             continue
         time.sleep(0.8)
-    return best_wa, best_ph, best_em
+    return best_wa, best_ph, best_em, best_certs, best_focus, best_desc
 
 
 def enrich_existing(conn: sqlite3.Connection, max_per_run: int = 25) -> int:
@@ -201,7 +256,7 @@ def enrich_existing(conn: sqlite3.Connection, max_per_run: int = 25) -> int:
             continue
 
         processed += 1
-        wa, ph, em = fetch_site_contacts(url)
+        wa, ph, em, certs, focus, desc = fetch_site_contacts(url)
         conn.execute(
             "INSERT OR REPLACE INTO checked_urls (url, checked_at, found_whatsapp, found_phone) VALUES (?, ?, ?, ?)",
             (url, datetime.now(timezone.utc).isoformat(), wa, ph),
@@ -218,6 +273,12 @@ def enrich_existing(conn: sqlite3.Connection, max_per_run: int = 25) -> int:
             log(f"FOUND EMAIL: {row.get('business_name')} ({row.get('city')}) -> {em}")
         if ph and not row.get("phone", "").strip():
             row["phone"] = ph
+        if certs and not row.get("certifications", "").strip():
+            row["certifications"] = certs
+        if focus and (not row.get("diamond_focus", "").strip() or row.get("diamond_focus", "").strip() in ("Diamond Jewellers", "Diamond Merchant", "Diamond Wholesaler", "Lab Grown Diamond", "Bridal Diamond Jewellery", "Solitaire Diamond Store")):
+            row["diamond_focus"] = focus
+        if desc and (not row.get("notes", "").strip() or row.get("notes", "").startswith("Discovered via Serper Places")):
+            row["notes"] = desc
 
         time.sleep(1.0)
 
