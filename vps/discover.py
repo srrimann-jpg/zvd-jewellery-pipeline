@@ -31,7 +31,7 @@ LOG_PATH = DATA_DIR / "discover.log"
 COLUMNS = [
     "business_name", "business_type", "city", "state", "hub_area",
     "diamond_focus", "certifications", "website", "source_url",
-    "notes", "phone", "whatsapp", "date_verified",
+    "notes", "phone", "whatsapp", "email", "date_verified",
 ]
 
 CITIES = [
@@ -170,6 +170,7 @@ def main() -> None:
                         "notes": f"Discovered via Serper Places ({q}, p{page})",
                         "phone": phone,
                         "whatsapp": "",
+                        "email": "",
                         "date_verified": today,
                     })
                     added_here += 1

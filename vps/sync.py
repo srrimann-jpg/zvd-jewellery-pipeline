@@ -40,7 +40,7 @@ def main() -> None:
         rows = list(csv.reader(f))
 
     ws.clear()
-    ws.update(range_name=f"A1:M{len(rows)}", values=rows, value_input_option="RAW")
+    ws.update(range_name=f"A1:N{len(rows)}", values=rows, value_input_option="RAW")
     print(f"Synced {len(rows)} rows to Google Sheets (RAW mode).")
 
 

@@ -38,7 +38,7 @@ LOG_PATH = DATA_DIR / "collector.log"
 COLUMNS = [
     "business_name", "business_type", "city", "state", "hub_area",
     "diamond_focus", "certifications", "website", "source_url",
-    "notes", "phone", "whatsapp", "date_verified",
+    "notes", "phone", "whatsapp", "email", "date_verified",
 ]
 
 HEADERS = {
@@ -54,6 +54,12 @@ WA_REGEX = re.compile(
     re.IGNORECASE,
 )
 PHONE_REGEX = re.compile(r"(?:\+91[\s\-]?|0)?([6-9]\d{4}[\s\-]?\d{5})")
+EMAIL_REGEX = re.compile(r"[a-zA-Z0-9._%+\-]+@[a-zA-Z0-9.\-]+\.[a-zA-Z]{2,}")
+BAD_EMAIL_DOMAINS = (
+    "example.com", "sentry.io", "wixpress.com", "googleapis.com",
+    "w3.org", "schema.org", "cloudflare.com", "gravatar.com",
+)
+BAD_EMAIL_EXTS = (".png", ".jpg", ".jpeg", ".gif", ".svg", ".webp", ".css", ".js")
 
 
 def log(msg: str) -> None:
@@ -97,22 +103,29 @@ def format_in_number(digits10: str) -> str:
 def extract_contacts(html: str):
     wa_found = ""
     phone_found = ""
+    email_found = ""
 
     m_wa = WA_REGEX.search(html)
     if m_wa:
         wa_found = format_in_number(m_wa.group(2))
 
-    if not phone_found:
-        soup = BeautifulSoup(html, "html.parser")
-        for a in soup.find_all("a", href=True):
-            href = a["href"]
-            if href.startswith("tel:"):
-                digits = re.sub(r"\D", "", href)
-                if len(digits) >= 10:
-                    last10 = digits[-10:]
-                    if last10[0] in "6789":
-                        phone_found = format_in_number(last10)
-                        break
+    soup = BeautifulSoup(html, "html.parser")
+    for a in soup.find_all("a", href=True):
+        href = a["href"].strip()
+        if not phone_found and href.startswith("tel:"):
+            digits = re.sub(r"\D", "", href)
+            if len(digits) >= 10:
+                last10 = digits[-10:]
+                if last10[0] in "6789":
+                    phone_found = format_in_number(last10)
+        if not email_found and href.lower().startswith("mailto:"):
+            cand = href[7:].split("?")[0].strip().lower()
+            if (
+                EMAIL_REGEX.fullmatch(cand)
+                and not cand.endswith(BAD_EMAIL_EXTS)
+                and not any(d in cand for d in BAD_EMAIL_DOMAINS)
+            ):
+                email_found = cand
 
     if not phone_found:
         m_ph = PHONE_REGEX.search(html)
@@ -121,15 +134,22 @@ def extract_contacts(html: str):
             if len(digits) == 10:
                 phone_found = format_in_number(digits)
 
-    return wa_found, phone_found
+    if not email_found:
+        for cand in EMAIL_REGEX.findall(html):
+            c = cand.lower()
+            if not c.endswith(BAD_EMAIL_EXTS) and not any(d in c for d in BAD_EMAIL_DOMAINS):
+                email_found = c
+                break
+
+    return wa_found, phone_found, email_found
 
 
 def fetch_site_contacts(url: str):
     if not url or not url.startswith(("http://", "https://")):
-        return "", ""
+        return "", "", ""
     parsed = urlparse(url)
     if "wa.me" in parsed.netloc or "justdial.com" in parsed.netloc:
-        return "", ""
+        return "", "", ""
 
     candidates = [url]
     base = f"{parsed.scheme}://{parsed.netloc}"
@@ -138,17 +158,24 @@ def fetch_site_contacts(url: str):
         if u not in candidates:
             candidates.append(u)
 
+    best_wa, best_ph, best_em = "", "", ""
     for target in candidates:
         try:
             resp = requests.get(target, headers=HEADERS, timeout=12, allow_redirects=True)
             if resp.status_code == 200 and resp.text:
-                wa, ph = extract_contacts(resp.text)
-                if wa:
-                    return wa, ph
+                wa, ph, em = extract_contacts(resp.text)
+                if wa and not best_wa:
+                    best_wa = wa
+                if ph and not best_ph:
+                    best_ph = ph
+                if em and not best_em:
+                    best_em = em
+                if best_wa and best_em:
+                    break
         except Exception:
             continue
         time.sleep(0.8)
-    return "", ""
+    return best_wa, best_ph, best_em
 
 
 def enrich_existing(conn: sqlite3.Connection, max_per_run: int = 25) -> int:
@@ -162,42 +189,47 @@ def enrich_existing(conn: sqlite3.Connection, max_per_run: int = 25) -> int:
     checked = {r[0] for r in conn.execute("SELECT url FROM checked_urls").fetchall()}
     processed = 0
     enriched_wa = 0
+    enriched_em = 0
 
     for row in rows:
         if processed >= max_per_run:
             break
-        if row.get("whatsapp", "").strip():
+        if row.get("whatsapp", "").strip() and row.get("email", "").strip():
             continue
         url = (row.get("website") or "").strip()
         if not url or url in checked:
             continue
 
         processed += 1
-        wa, ph = fetch_site_contacts(url)
+        wa, ph, em = fetch_site_contacts(url)
         conn.execute(
             "INSERT OR REPLACE INTO checked_urls (url, checked_at, found_whatsapp, found_phone) VALUES (?, ?, ?, ?)",
             (url, datetime.now(timezone.utc).isoformat(), wa, ph),
         )
         conn.commit()
 
-        if wa:
+        if wa and not row.get("whatsapp", "").strip():
             row["whatsapp"] = wa
             enriched_wa += 1
             log(f"FOUND WA: {row.get('business_name')} ({row.get('city')}) -> {wa}")
+        if em and not row.get("email", "").strip():
+            row["email"] = em
+            enriched_em += 1
+            log(f"FOUND EMAIL: {row.get('business_name')} ({row.get('city')}) -> {em}")
         if ph and not row.get("phone", "").strip():
             row["phone"] = ph
 
         time.sleep(1.0)
 
-    if enriched_wa > 0:
+    if enriched_wa > 0 or enriched_em > 0:
         with MASTER_CSV.open("w", encoding="utf-8-sig", newline="") as f:
             w = csv.DictWriter(f, fieldnames=COLUMNS)
             w.writeheader()
             for r in rows:
                 w.writerow({c: r.get(c, "") for c in COLUMNS})
 
-    log(f"Enrichment run finished: scanned={processed}, new_whatsapp={enriched_wa}")
-    return enriched_wa
+    log(f"Enrichment run finished: scanned={processed}, new_whatsapp={enriched_wa}, new_email={enriched_em}")
+    return enriched_wa + enriched_em
 
 
 def main() -> None:
