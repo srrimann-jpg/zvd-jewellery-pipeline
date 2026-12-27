@@ -21,6 +21,7 @@ import os
 import re
 import sqlite3
 import time
+from concurrent.futures import ThreadPoolExecutor, as_completed
 from datetime import datetime, timezone
 from pathlib import Path
 from urllib.parse import urljoin, urlparse
@@ -233,7 +234,7 @@ def fetch_site_contacts(url: str):
     return best_wa, best_ph, best_em, best_certs, best_focus, best_desc
 
 
-def enrich_existing(conn: sqlite3.Connection, max_per_run: int = 25) -> int:
+def enrich_existing(conn: sqlite3.Connection, max_per_run: int = 25, max_workers: int = 8) -> int:
     if not MASTER_CSV.exists():
         log(f"Master CSV not found at {MASTER_CSV}. Nothing to enrich.")
         return 0
@@ -242,62 +243,83 @@ def enrich_existing(conn: sqlite3.Connection, max_per_run: int = 25) -> int:
         rows = list(csv.DictReader(f))
 
     checked = {r[0] for r in conn.execute("SELECT url FROM checked_urls").fetchall()}
-    processed = 0
-    enriched_wa = 0
-    enriched_em = 0
-
+    targets = []
     for row in rows:
-        if processed >= max_per_run:
+        if len(targets) >= max_per_run:
             break
         if row.get("whatsapp", "").strip() and row.get("email", "").strip():
             continue
         url = (row.get("website") or "").strip()
         if not url or url in checked:
             continue
+        targets.append((row, url))
 
-        processed += 1
-        wa, ph, em, certs, focus, desc = fetch_site_contacts(url)
-        conn.execute(
-            "INSERT OR REPLACE INTO checked_urls (url, checked_at, found_whatsapp, found_phone) VALUES (?, ?, ?, ?)",
-            (url, datetime.now(timezone.utc).isoformat(), wa, ph),
-        )
+    processed = len(targets)
+    enriched_wa = 0
+    enriched_em = 0
+    enriched_meta = 0
+
+    if targets:
+        with ThreadPoolExecutor(max_workers=max(1, max_workers)) as pool:
+            future_map = {
+                pool.submit(fetch_site_contacts, url): (row, url)
+                for row, url in targets
+            }
+            for fut in as_completed(future_map):
+                row, url = future_map[fut]
+                try:
+                    wa, ph, em, certs, focus, desc = fut.result()
+                except Exception:
+                    wa = ph = em = certs = focus = desc = ""
+
+                conn.execute(
+                    "INSERT OR REPLACE INTO checked_urls (url, checked_at, found_whatsapp, found_phone) VALUES (?, ?, ?, ?)",
+                    (url, datetime.now(timezone.utc).isoformat(), wa, ph),
+                )
+
+                if wa and not row.get("whatsapp", "").strip():
+                    row["whatsapp"] = wa
+                    enriched_wa += 1
+                    log(f"FOUND WA: {row.get('business_name')} ({row.get('city')}) -> {wa}")
+                if em and not row.get("email", "").strip():
+                    row["email"] = em
+                    enriched_em += 1
+                    log(f"FOUND EMAIL: {row.get('business_name')} ({row.get('city')}) -> {em}")
+                if ph and not row.get("phone", "").strip():
+                    row["phone"] = ph
+                    enriched_meta += 1
+                if certs and not row.get("certifications", "").strip():
+                    row["certifications"] = certs
+                    enriched_meta += 1
+                if focus and (not row.get("diamond_focus", "").strip() or row.get("diamond_focus", "").strip() in ("Diamond Jewellers", "Diamond Merchant", "Diamond Wholesaler", "Lab Grown Diamond", "Bridal Diamond Jewellery", "Solitaire Diamond Store")):
+                    row["diamond_focus"] = focus
+                    enriched_meta += 1
+                if desc and (not row.get("notes", "").strip() or row.get("notes", "").startswith("Discovered via Serper Places")):
+                    row["notes"] = desc
+                    enriched_meta += 1
+
         conn.commit()
 
-        if wa and not row.get("whatsapp", "").strip():
-            row["whatsapp"] = wa
-            enriched_wa += 1
-            log(f"FOUND WA: {row.get('business_name')} ({row.get('city')}) -> {wa}")
-        if em and not row.get("email", "").strip():
-            row["email"] = em
-            enriched_em += 1
-            log(f"FOUND EMAIL: {row.get('business_name')} ({row.get('city')}) -> {em}")
-        if ph and not row.get("phone", "").strip():
-            row["phone"] = ph
-        if certs and not row.get("certifications", "").strip():
-            row["certifications"] = certs
-        if focus and (not row.get("diamond_focus", "").strip() or row.get("diamond_focus", "").strip() in ("Diamond Jewellers", "Diamond Merchant", "Diamond Wholesaler", "Lab Grown Diamond", "Bridal Diamond Jewellery", "Solitaire Diamond Store")):
-            row["diamond_focus"] = focus
-        if desc and (not row.get("notes", "").strip() or row.get("notes", "").startswith("Discovered via Serper Places")):
-            row["notes"] = desc
-
-        time.sleep(1.0)
-
-    if enriched_wa > 0 or enriched_em > 0:
+    if enriched_wa > 0 or enriched_em > 0 or enriched_meta > 0:
         with MASTER_CSV.open("w", encoding="utf-8-sig", newline="") as f:
             w = csv.DictWriter(f, fieldnames=COLUMNS)
             w.writeheader()
             for r in rows:
                 w.writerow({c: r.get(c, "") for c in COLUMNS})
 
-    log(f"Enrichment run finished: scanned={processed}, new_whatsapp={enriched_wa}, new_email={enriched_em}")
+    log(
+        f"Enrichment run finished: scanned={processed}, workers={max_workers}, "
+        f"new_whatsapp={enriched_wa}, new_email={enriched_em}, new_meta={enriched_meta}"
+    )
     return enriched_wa + enriched_em
 
 
 def main() -> None:
     load_dotenv(BASE / ".env")
     max_per_run = int(os.getenv("MAX_PER_RUN", "25"))
+    max_workers = int(os.getenv("ENRICH_WORKERS", "8"))
     conn = init_db()
-    enrich_existing(conn, max_per_run=max_per_run)
+    enrich_existing(conn, max_per_run=max_per_run, max_workers=max_workers)
     conn.close()
 
 
