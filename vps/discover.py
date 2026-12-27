@@ -57,6 +57,40 @@ CITIES = [
     ("Kochi", "Kerala"),
     ("Vijayawada", "Andhra Pradesh"),
     ("Visakhapatnam", "Andhra Pradesh"),
+    # Batch 3 — South India
+    ("Kozhikode", "Kerala"),
+    ("Thiruvananthapuram", "Kerala"),
+    ("Madurai", "Tamil Nadu"),
+    ("Tiruchirappalli", "Tamil Nadu"),
+    ("Salem", "Tamil Nadu"),
+    ("Mysuru", "Karnataka"),
+    ("Mangaluru", "Karnataka"),
+    ("Hubballi", "Karnataka"),
+    ("Warangal", "Telangana"),
+    ("Guntur", "Andhra Pradesh"),
+    ("Tirupati", "Andhra Pradesh"),
+    ("Nellore", "Andhra Pradesh"),
+    # Batch 3 — Maharashtra
+    ("Nashik", "Maharashtra"),
+    ("Thane", "Maharashtra"),
+    ("Navi Mumbai", "Maharashtra"),
+    ("Aurangabad", "Maharashtra"),
+    ("Kolhapur", "Maharashtra"),
+    ("Solapur", "Maharashtra"),
+    ("Sangli", "Maharashtra"),
+    ("Amravati", "Maharashtra"),
+    # Batch 3 — West Bengal
+    ("Howrah", "West Bengal"),
+    ("Siliguri", "West Bengal"),
+    ("Durgapur", "West Bengal"),
+    ("Asansol", "West Bengal"),
+    ("Bardhaman", "West Bengal"),
+    # Batch 3 — Odisha
+    ("Bhubaneswar", "Odisha"),
+    ("Cuttack", "Odisha"),
+    ("Rourkela", "Odisha"),
+    ("Berhampur", "Odisha"),
+    ("Sambalpur", "Odisha"),
 ]
 
 TERMS = [
