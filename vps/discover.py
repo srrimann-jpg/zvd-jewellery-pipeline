@@ -121,6 +121,14 @@ TERMS = [
     "lab grown diamond",
     "bridal diamond jewellery",
     "solitaire diamond store",
+    "gold diamond jewellery",
+    "diamond jewellery manufacturer",
+    "diamond exporter",
+    "jewellery showroom",
+    "polki jewellery",
+    "kundan jewellery",
+    "fine jewellery boutique",
+    "loose diamonds dealer",
 ]
 
 
@@ -183,7 +191,7 @@ def main() -> None:
 
     for city, state in CITIES:
         for term in TERMS:
-            for page in (1, 2, 3):
+            for page in (1, 2, 3, 4, 5):
                 if ran >= max_queries or exhausted:
                     break
                 q = f"{term} {city}"
