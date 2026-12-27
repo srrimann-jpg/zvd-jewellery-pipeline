@@ -91,6 +91,27 @@ CITIES = [
     ("Rourkela", "Odisha"),
     ("Berhampur", "Odisha"),
     ("Sambalpur", "Odisha"),
+    # Batch 4 — Karnataka
+    ("Belagavi", "Karnataka"),
+    ("Davanagere", "Karnataka"),
+    ("Ballari", "Karnataka"),
+    ("Shivamogga", "Karnataka"),
+    ("Tumakuru", "Karnataka"),
+    ("Udupi", "Karnataka"),
+    ("Hassan", "Karnataka"),
+    # Batch 4 — Andhra Pradesh
+    ("Kurnool", "Andhra Pradesh"),
+    ("Rajahmundry", "Andhra Pradesh"),
+    ("Kakinada", "Andhra Pradesh"),
+    ("Kadapa", "Andhra Pradesh"),
+    ("Anantapur", "Andhra Pradesh"),
+    ("Eluru", "Andhra Pradesh"),
+    # Batch 4 — Telangana
+    ("Nizamabad", "Telangana"),
+    ("Karimnagar", "Telangana"),
+    ("Khammam", "Telangana"),
+    ("Mahbubnagar", "Telangana"),
+    ("Nalgonda", "Telangana"),
 ]
 
 TERMS = [
